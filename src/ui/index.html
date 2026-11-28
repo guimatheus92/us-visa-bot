@@ -426,7 +426,7 @@
   .citygrid label { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; font-size: 13px; background: var(--sunk); }
   .citygrid label:has(input:checked) { border-color: color-mix(in srgb, var(--good) 50%, var(--line)); background: var(--good-bg); font-weight: 600; }
   .set .two-in { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
-  .set input[type=number], .set input[type=text] { font: inherit; font-size: 13px; width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunk); color: var(--text); min-width: 0; }
+  .set input[type=number], .set input[type=text], .set select { font: inherit; font-size: 13px; width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunk); color: var(--text); min-width: 0; }
   .set .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   .set .hint b { color: var(--text); }
   .set .row { display: flex; gap: 8px; }
@@ -697,9 +697,31 @@
       <div class="hint" id="autostartHint"></div>
     </div>
     <div class="set">
-      <h3>Cities to check</h3>
-      <p>Each city is one request per check — fewer cities means less chance of a ban. <span class="env">FACILITY_ID</span></p>
+      <h3>Consulate</h3>
+      <p>The bot checks one consulate. <span class="env">FACILITY_ID</span></p>
       <div class="citygrid" id="setCities"></div>
+    </div>
+    <div class="set">
+      <h3>ASC (CASV) location</h3>
+      <p>Booked together with the interview. Required where the ASC is a separate appointment (e.g. Brazil): without it the site drops your ASC appointment. <span class="env">ASC_FACILITY_ID</span></p>
+      <select id="setAsc" aria-label="ASC location"></select>
+    </div>
+    <div class="set">
+      <h3>Days you can go</h3>
+      <p>Interview <span class="env">CONSULATE_WEEKDAYS</span></p>
+      <div class="citygrid" id="setDaysConsulate"></div>
+      <p style="margin-top:10px">ASC (CASV) <span class="env">ASC_WEEKDAYS</span></p>
+      <div class="citygrid" id="setDaysAsc"></div>
+    </div>
+    <div class="set">
+      <h3>After a booking</h3>
+      <p>Each reschedule may use one of your limited attempts.</p>
+      <label class="sw">
+        <span><b>Stop after the first booking</b><small>Stops as soon as one booking is confirmed on the site. <span class="env">STOP_AFTER_BOOKING</span></small></span>
+        <input type="checkbox" id="setStopAfter"><i></i>
+      </label>
+      <p style="margin-top:10px">Most bookings in one run (empty = no limit) <span class="env">MAX_BOOKINGS</span></p>
+      <input type="number" id="setMaxBookings" min="1" max="10" step="1" aria-label="Max bookings">
     </div>
     <div class="set">
       <h3>Time between checks</h3>
@@ -709,16 +731,11 @@
     </div>
     <div class="set">
       <h3>Daily safety cap</h3>
-      <p>Most requests allowed in any 24 hours. Yesterday's soft ban hit after ~2,000. <span class="env">DAILY_REQUEST_CAP</span></p>
+      <p>Most requests allowed in any 24 hours; the bot waits when it reaches it. <span class="env">DAILY_REQUEST_CAP</span></p>
       <input type="number" id="setCap" min="20" max="3000" step="10" aria-label="Daily cap">
       <div class="hint" id="setCapHint"></div>
     </div>
-    <div class="set">
-      <h3>Phone alerts</h3>
-      <p>Your ntfy topic — subscribe to it in the ntfy app. Leave empty to turn alerts off. <span class="env">NTFY_TOPIC</span></p>
-      <div class="row"><input type="text" id="setTopic" autocomplete="off" spellcheck="false" aria-label="ntfy topic"><button class="btn-mini" type="button" id="testNotify">Send test</button></div>
-      <div class="hint" id="notifyMsg"></div>
-    </div>
+    <p class="muted" style="margin:0 4px">Saved to .env. They apply the next time the bot starts (Stop → Start).</p>
   </form>
   <div class="df">
     <div class="msg" id="setMsg"></div>
@@ -735,6 +752,11 @@ let S = null, formSynced = false, showCount = 40, tblFilter = 'all', chartHours 
 const day = iso => Date.parse(iso + 'T00:00:00Z');
 const addDays = (iso, n) => new Date(day(iso) + n * 86400000).toISOString().slice(0, 10);
 const daysBetween = (a, b) => Math.round((day(a) - day(b)) / 86400000);
+// Today in this computer's time zone (UTC would already be tomorrow in the evening in Brazil)
+const todayLocal = () => new Date().toLocaleDateString('en-CA');
+// Same keys as the bot's CONSULATE_WEEKDAYS / ASC_WEEKDAYS
+const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const fmtDate = (iso, o = { month: 'short', day: 'numeric', year: 'numeric' }) => new Date(day(iso)).toLocaleDateString(undefined, { ...o, timeZone: 'UTC' });
 const clock = iso => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const dayKey = iso => new Date(iso).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
@@ -908,7 +930,7 @@ function renderKpis() {
   const a = appt();
   $('kAppt').textContent = a ? fmtDate(a.date) : 'Not set';
   if (a) {
-    const away = daysBetween(a.date, new Date().toISOString().slice(0, 10));
+    const away = daysBetween(a.date, todayLocal());
     $('kApptNote').textContent = [a.city, a.time].filter(Boolean).join(' · ') + ` · in ${away} days` + (a.source === 'bot' ? ' · from the bot\'s last booking' : '');
   } else $('kApptNote').textContent = 'Click Edit to add it';
 
@@ -1623,9 +1645,12 @@ function renderSummary() {
   const where = cityList().join(', ') || 'your cities';
   if (!from || !to) { $('summary').textContent = 'Pick both dates.'; return; }
   if (from > to) { $('summary').innerHTML = '<b>“From” must be on or before “To”.</b>'; return; }
+  // The server refuses these Starts; say why before the click
   const w = $('winWarn'), a = appt();
-  w.hidden = !(a && to >= a.date) || !!bookedThisRun();
-  if (!w.hidden) w.textContent = `⚠ "To" is on or after your appointment (${fmtDate(a.date)}) — the bot could move you to a later date. Set "To" before ${fmtDate(a.date)}.`;
+  w.hidden = !!S?.pid || (a && to < a.date);
+  if (!w.hidden) w.textContent = !a
+    ? '⚠ Set your current interview first (Edit above): Start needs it so the bot never books a later date.'
+    : `⚠ Start is blocked: "To" must be before your current interview (${fmtDate(a.date)}), or the bot could move you to a later date.`;
   $('summary').innerHTML = (watch ? 'Will <b>watch</b> for dates ' : 'Will <b>book the first open date</b> ')
     + `from <b>${fmtDate(from)}</b> to <b>${fmtDate(to)}</b> in ${esc(where)}`
     + (watch ? ' — nothing gets booked.' : '. Your current appointment gets replaced.');
@@ -1687,17 +1712,16 @@ $('ctl').addEventListener('submit', e => {
   e.preventDefault();
   const from = $('from').value, to = $('to').value, dryRun = $('mWatch').checked;
   if (from > to) { $('msg').textContent = '“From” must be on or before “To”.'; return; }
-  if (!dryRun && appt() && to >= appt().date && !confirm(`Warning: "To" (${fmtDate(to)}) is on or after your current appointment (${fmtDate(appt().date)}). The bot could move you LATER. Start anyway?`)) return;
+  // The server checks the window against your current interview and refuses a Start that reaches it
   if (!dryRun && !confirm(`Start auto-booking?\n\nThe bot will replace your appointment with the first open date from ${fmtDate(from)} to ${fmtDate(to)}.`)) return;
-  // "To" is inclusive in the UI; the bot wants the first day after the window
-  post('/api/start', { min: from, current: addDays(to, 1), dryRun });
+  post('/api/start', { from, to, dryRun });
 });
 const stop = () => { if (confirm('Stop the bot?')) post('/api/stop'); };
 $('stopBtn').addEventListener('click', stop);
 $('stopTop').addEventListener('click', stop);
 // ---------- settings drawer
 function rateHint() {
-  const n = [...document.querySelectorAll('#setCities input:checked')].length;
+  const n = [...document.querySelectorAll('#setCities input:checked')].length || 1;
   const lo = Math.max(60, Number($('setMin').value) || 0), hi = Math.max(lo, Number($('setMax').value) || 0);
   const perHour = n * 3600 / ((lo + hi) / 2);
   const cap = Number($('setCap').value) || 0;
@@ -1714,12 +1738,19 @@ function showDrawer(on) {
 }
 async function openSettings(on) {
   if (!on) { showDrawer(false); return; }
-  $('setMsg').textContent = ''; $('notifyMsg').textContent = '';
+  $('setMsg').textContent = '';
   // Load first so the panel slides in already filled
   const st = await (await fetch('/api/settings')).json();
-  $('setCities').innerHTML = st.cities.map(c => `<label><input type="checkbox" value="${esc(c.id)}" ${c.on ? 'checked' : ''}>${esc(c.name)}</label>`).join('');
+  $('setCities').innerHTML = st.cities.map(c => `<label><input type="radio" name="setCity" value="${esc(c.id)}" ${c.on ? 'checked' : ''}>${esc(c.name)}</label>`).join('');
+  $('setAsc').innerHTML = `<option value="">None (no separate ASC appointment)</option>`
+    + st.ascCities.map(c => `<option value="${esc(c.id)}" ${c.on ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const dayBoxes = (on, name) => WEEKDAY_KEYS.map((d, i) => `<label><input type="checkbox" name="${name}" value="${d}" ${on.includes(d) ? 'checked' : ''}>${WEEKDAY_LABELS[i]}</label>`).join('');
+  $('setDaysConsulate').innerHTML = dayBoxes(st.consulateWeekdays, 'dayConsulate');
+  $('setDaysAsc').innerHTML = dayBoxes(st.ascWeekdays, 'dayAsc');
+  $('setStopAfter').checked = !!st.stopAfterBooking;
+  $('setMaxBookings').value = st.maxBookings;
   $('setMin').value = st.refreshMin; $('setMax').value = st.refreshMax;
-  $('setCap').value = st.dailyCap; $('setTopic').value = st.ntfyTopic;
+  $('setCap').value = st.dailyCap;
   $('prefAutostart').checked = !!st.autostart;
   $('autostartHint').textContent = '';
   rateHint();
@@ -1765,22 +1796,20 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && settingsOp
 $('setForm').addEventListener('input', rateHint);
 $('setForm').addEventListener('submit', async e => {
   e.preventDefault();
+  const ticked = name => [...document.querySelectorAll(`input[name="${name}"]:checked`)].map(i => i.value);
   const body = {
-    cities: [...document.querySelectorAll('#setCities input:checked')].map(i => i.value),
+    city: document.querySelector('#setCities input:checked')?.value || '',
+    ascCity: $('setAsc').value,
+    consulateWeekdays: ticked('dayConsulate'), ascWeekdays: ticked('dayAsc'),
+    stopAfterBooking: $('setStopAfter').checked, maxBookings: $('setMaxBookings').value,
     refreshMin: $('setMin').value, refreshMax: $('setMax').value,
-    dailyCap: $('setCap').value, ntfyTopic: $('setTopic').value,
+    dailyCap: $('setCap').value,
   };
   const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json();
   if (j.error) { $('setMsg').textContent = j.error; return; }
-  $('setMsg').innerHTML = `<span class="okmsg">Saved${j.restartNeeded ? ' — applies at the bot’s next check' : ''}.</span>`;
+  $('setMsg').innerHTML = `<span class="okmsg">Saved${j.restartNeeded ? ' — Stop and Start the bot to apply' : ''}.</span>`;
   refresh();
-});
-$('testNotify').addEventListener('click', async () => {
-  $('notifyMsg').textContent = 'Sending…';
-  const r = await fetch('/api/test-notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const j = await r.json();
-  $('notifyMsg').textContent = j.error ? (j.error + (j.error.includes('topic') ? ' — save a topic first.' : '')) : 'Sent — check your phone.';
 });
 
 function openApptEdit(on) {
@@ -1832,7 +1861,7 @@ window.addEventListener('resize', () => S && renderChart());
 
 // Starting window: tomorrow through 90 days out
 {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocal();
   if (!$('from').value) $('from').value = addDays(today, 1);
   if (!$('to').value) $('to').value = addDays(today, 90);
 }

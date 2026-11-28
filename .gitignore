@@ -2,3 +2,10 @@ node_modules/*
 .env
 last-booking-response.html
 bot.log
+# dashboard and bot state (local only; logs hold schedule and applicant IDs)
+legacy-bot.log
+logs/
+bot.pid
+.stop-request
+.appointment.json
+.request-budget.json

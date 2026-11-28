@@ -9,6 +9,9 @@ export const ARCHIVE_DIR = path.join(ROOT, 'logs');
 const ROTATE_BYTES = 2 * 1024 * 1024; // archive bot.log once it passes 2 MB
 const KEEP_LINES = 1500;              // recent lines left in bot.log after rotating
 
+// Lines written on Windows end in CRLF; a leftover \r would break the line regexes
+export const splitLines = text => text.split(/\r?\n/);
+
 function archives() {
   try {
     return fs.readdirSync(ARCHIVE_DIR).filter(f => /^bot-[\d-]+\.log$/.test(f)).sort();
@@ -24,9 +27,9 @@ export function readAllLines({ days = 30 } = {}) {
   for (const f of archives()) {
     const full = path.join(ARCHIVE_DIR, f);
     if (fs.statSync(full).mtimeMs < cutoff) continue;
-    out.push(...fs.readFileSync(full, 'utf8').split('\n'));
+    out.push(...splitLines(fs.readFileSync(full, 'utf8')));
   }
-  if (fs.existsSync(LOG)) out.push(...fs.readFileSync(LOG, 'utf8').split('\n'));
+  if (fs.existsSync(LOG)) out.push(...splitLines(fs.readFileSync(LOG, 'utf8')));
   // A rotation copies the tail into both files; drop the repeated lines
   const seen = new Set();
   return out.filter(l => l && !(seen.has(l) || !seen.add(l)));
@@ -41,7 +44,7 @@ export function rotateIfNeeded() {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
   const dest = path.join(ARCHIVE_DIR, `bot-${stamp}.log`);
   fs.writeFileSync(dest, text);
-  const tail = text.trimEnd().split('\n').slice(-KEEP_LINES).join('\n') + '\n';
+  const tail = splitLines(text.trimEnd()).slice(-KEEP_LINES).join('\n') + '\n';
   fs.writeFileSync(LOG, tail);
   return dest;
 }

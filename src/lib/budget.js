@@ -1,9 +1,20 @@
 import fs from 'fs';
+import dotenv from 'dotenv';
 import { log, sleep } from './utils.js';
-import { reloadConfig } from './config.js';
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const STATE_FILE = new URL('../../.request-budget.json', import.meta.url);
+const ENV_FILE = new URL('../../.env', import.meta.url);
+
+// The cap currently in .env, or null. Never exits: a bad value just keeps the old cap.
+function capFromEnv() {
+  try {
+    const v = String(dotenv.parse(fs.readFileSync(ENV_FILE)).DAILY_REQUEST_CAP || '').trim();
+    return /^[1-9]\d*$/.test(v) ? Number(v) : null;
+  } catch {
+    return null;
+  }
+}
 
 // Rolling 24h request counter, persisted so restarts don't reset it
 export class RequestBudget {
@@ -27,10 +38,10 @@ export class RequestBudget {
       const until = Date.now() + waitMs;
       while (Date.now() < until && this.stamps.length + n > this.cap) {
         await sleep(Math.min(60000, until - Date.now()) / 1000);
-        const next = reloadConfig();
-        if (next && next.dailyRequestCap !== this.cap) {
-          log(`daily cap ${this.cap} → ${next.dailyRequestCap}`);
-          this.cap = next.dailyRequestCap;
+        const next = capFromEnv();
+        if (next && next !== this.cap) {
+          log(`daily cap ${this.cap} → ${next}`);
+          this.cap = next;
         }
         this._prune();
       }

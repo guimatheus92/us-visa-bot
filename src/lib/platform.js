@@ -13,10 +13,10 @@ export function openUrl(url) {
 }
 
 // Calls the local dashboard API; resolves to the parsed reply, or null if it isn't running
-export function dashboardRequest(method, apiPath, body) {
+export function dashboardRequest(method, apiPath, body, timeout = 40000) {
   return new Promise(resolve => {
     const data = body ? JSON.stringify(body) : null;
-    const req = http.request({ host: '127.0.0.1', port: DASHBOARD_PORT, path: apiPath, method, timeout: 40000,
+    const req = http.request({ host: '127.0.0.1', port: DASHBOARD_PORT, path: apiPath, method, timeout,
       headers: { Host: `localhost:${DASHBOARD_PORT}`, ...(data && { 'Content-Type': 'application/json' }) } }, res => {
       let text = '';
       res.on('data', c => { text += c; });
