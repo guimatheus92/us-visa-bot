@@ -739,7 +739,7 @@
   </form>
   <div class="df">
     <div class="msg" id="setMsg"></div>
-    <button class="btn start" type="submit" form="setForm">Save to .env</button>
+    <button class="btn start" type="submit" form="setForm" id="saveBtn">Save to .env</button>
   </div>
 </aside>
 
@@ -1698,11 +1698,17 @@ async function refresh() {
   try { S = await (await fetch('/api/status')).json(); render(); }
   catch { if (quitting) return; $('headline').textContent = 'Dashboard offline'; $('barState').textContent = 'Offline'; $('dot').className = $('barDot').className = 'dot bad'; }
 }
+// Shown when the page can't reach its server (closed, or the page was opened as a file)
+const OFFLINE = 'Can’t reach the dashboard server — open it with Visa Bot.cmd (or npm run ui) and try again.';
 async function post(url, body) {
   $('msg').textContent = '';
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-  const j = await r.json();
-  if (j.error) $('msg').textContent = j.error;
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const j = await r.json();
+    if (j.error) $('msg').textContent = j.error;
+  } catch {
+    $('msg').textContent = OFFLINE;
+  }
   setTimeout(refresh, 1500);
 }
 
@@ -1805,10 +1811,22 @@ $('setForm').addEventListener('submit', async e => {
     refreshMin: $('setMin').value, refreshMax: $('setMax').value,
     dailyCap: $('setCap').value,
   };
-  const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const j = await r.json();
+  $('setMsg').textContent = '';
+  let j;
+  try {
+    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    j = await r.json();
+  } catch {
+    $('setMsg').textContent = OFFLINE;
+    return;
+  }
   if (j.error) { $('setMsg').textContent = j.error; return; }
-  $('setMsg').innerHTML = `<span class="okmsg">Saved${j.restartNeeded ? ' — Stop and Start the bot to apply' : ''}.</span>`;
+  // Visible confirmation on the button itself for a few seconds
+  const btn = $('saveBtn');
+  btn.textContent = 'Saved ✓'; btn.disabled = true;
+  clearTimeout(btn.resetTimer);
+  btn.resetTimer = setTimeout(() => { btn.textContent = 'Save to .env'; btn.disabled = false; }, 3000);
+  if (j.restartNeeded) $('setMsg').innerHTML = '<span class="okmsg">Stop and Start the bot to apply.</span>';
   refresh();
 });
 
