@@ -1509,8 +1509,9 @@ function tick() {
     bell(ctx, 1975.5, t + 0.05, 0.10, 0.22); // B6
   } catch {}
 }
-let tickOn = true, lastCheckAt = null;
-try { tickOn = localStorage.getItem('tickOn') !== '0'; } catch {}
+// Off unless turned on: a ding every check (about once a minute) gets old fast
+let tickOn = false, lastCheckAt = null;
+try { tickOn = localStorage.getItem('tickOn') === '1'; } catch {}
 function renderTickBtn() {
   $('prefTick').checked = tickOn;
 }

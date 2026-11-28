@@ -413,7 +413,7 @@ test('contract: dates running out and coming back are events, an empty list is a
   await bot.checkAvailableDates({}, '2027-03-04');
   const texts = events(lines).map(e => `${e.kind}: ${e.text}`);
   assert.ok(texts.some(x => x.startsWith('info: Sao Paulo: no dates offered right now')), texts.join('\n'));
-  assert.ok(texts.includes('good: Sao Paulo returning dates again'), texts.join('\n'));
+  assert.ok(texts.includes('info: Sao Paulo returning dates again'), texts.join('\n')); // no chime
   const empty = msgs(lines).find(p => p.msg.includes('=—×0'));
   assert.deepEqual(parseCities(empty.msg), [{ name: 'Sao Paulo', id: '56', date: null, count: 0 }]);
 });
