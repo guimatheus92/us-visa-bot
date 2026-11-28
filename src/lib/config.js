@@ -1,9 +1,36 @@
 import dotenv from 'dotenv';
+import { WEEKDAYS } from './weekdays.js';
 
 dotenv.config();
 
-// Index matches Date#getUTCDay()
-export const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+export { WEEKDAYS };
+export const DEFAULT_DAILY_CAP = 1500;
+const MIN_REFRESH_DELAY = 30;
+
+// "60" or "60-120" (a random wait in that range, as the dashboard writes it) -> { min, max }.
+// Anything else stops the bot: a NaN delay would make it poll in a tight loop.
+export function parseRefreshDelay(value) {
+  const v = String(value ?? '').trim() || '60';
+  const m = v.match(/^(\d+)(?:-(\d+))?$/);
+  const min = m && Number(m[1]);
+  const max = m && Number(m[2] ?? m[1]);
+
+  if (!m || min < MIN_REFRESH_DELAY || max < min) {
+    console.error(`REFRESH_DELAY must be seconds (at least ${MIN_REFRESH_DELAY}) or a range like 60-120; got "${value}"`);
+    process.exit(1);
+  }
+
+  return { min, max };
+}
+
+// One consulate per run: its ASC slot and the one-booking-per-check rule depend on it
+function parseFacilityId(value) {
+  if (value && !/^\d+$/.test(value.trim())) {
+    console.error(`FACILITY_ID must be a single consulate id (e.g. 56); got "${value}"`);
+    process.exit(1);
+  }
+  return value && value.trim();
+}
 
 // "mon,wed" -> [1, 3]; unset or "all" -> null (any day)
 export function parseWeekdays(value, name) {
@@ -45,7 +72,7 @@ export function getConfig() {
     email: process.env.EMAIL,
     password: process.env.PASSWORD,
     scheduleId: process.env.SCHEDULE_ID,
-    facilityId: process.env.FACILITY_ID,
+    facilityId: parseFacilityId(process.env.FACILITY_ID),
     ascFacilityId: process.env.ASC_FACILITY_ID,
     countryCode: process.env.COUNTRY_CODE,
     maxDate: process.env.MAX_DATE,
@@ -53,7 +80,8 @@ export function getConfig() {
     ascWeekdays: parseWeekdays(process.env.ASC_WEEKDAYS, 'ASC_WEEKDAYS'),
     stopAfterBooking: parseBoolean(process.env.STOP_AFTER_BOOKING, 'STOP_AFTER_BOOKING'),
     maxBookings: parsePositiveInt(process.env.MAX_BOOKINGS, 'MAX_BOOKINGS'),
-    refreshDelay: Number(process.env.REFRESH_DELAY || 3)
+    dailyRequestCap: parsePositiveInt(process.env.DAILY_REQUEST_CAP, 'DAILY_REQUEST_CAP') || DEFAULT_DAILY_CAP,
+    refreshDelay: parseRefreshDelay(process.env.REFRESH_DELAY)
   };
 
   validateConfig(config);

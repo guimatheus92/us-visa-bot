@@ -13,15 +13,16 @@ An automated bot that monitors and reschedules US visa interview appointments to
 - 🧮 Protects limited reschedule attempts (max date + stop on unconfirmed booking)
 - 🚨 Exits successfully when target date is reached
 - 📊 Detailed logging with timestamps
+- 🖥️ Local dashboard: start and stop the bot, every check and event, settings ([Dashboard](#dashboard))
 - 🔐 Secure authentication with environment variables
 
 ## How It Works
 
-The bot logs into your account on https://ais.usvisa-info.com/ and checks for available appointment dates every few seconds. When it finds a date earlier than your current booking (and within your specified constraints), it automatically reschedules your appointment.
+The bot logs into your account on https://ais.usvisa-info.com/ and checks for available appointment dates at a set interval. When it finds a date earlier than your current booking (and within your specified constraints), it automatically reschedules your appointment.
 
 ## Prerequisites
 
-- Node.js 18+ 
+- Node.js 20+ 
 - A valid US visa interview appointment
 - Access to https://ais.usvisa-info.com/
 
@@ -37,6 +38,41 @@ cd us-visa-bot
 ```bash
 npm install
 ```
+
+## Dashboard
+
+A local page to run the bot and see what it finds, ported from [jeangnc/us-visa-bot#65](https://github.com/jeangnc/us-visa-bot/pull/65) by @partht1507 and adapted to this bot's booking engine (ASC, group schedules, verified bookings).
+
+```bash
+npm run ui        # opens http://localhost:4321
+npm run ui:stop   # stops the dashboard and the bot
+```
+
+On Windows you can double-click **`Visa Bot.cmd`** (macOS: **`Visa Bot.command`**) instead.
+
+- **Before the first Start:**
+  - Put `EMAIL`, `PASSWORD`, `SCHEDULE_ID` and `COUNTRY_CODE` in `.env` by hand. The dashboard never reads or writes them.
+  - Open **Settings** to choose the consulate, the ASC location, the days you can go and the limits.
+  - Under **Your current interview**, click **Edit** and enter the appointment you hold now.
+- **Start:**
+  - Pick the window ("between … and …") and **Book it** or **Just watch** (a dry run).
+  - Start is **refused** without a current interview, or when the window's last day is on or after it. That way the bot can never move you to a later date.
+  - The window's last day is the bot's max date, so the monthly step-down and the booking limits still apply.
+- **Stop:** a booking in progress is finished and verified first. Then the bot signs out of the site and confirms it.
+- **Settings:** written to `.env`. They apply the next time the bot starts (Stop → Start).
+- **What it shows:**
+  - every check (earliest date and count), with its requests;
+  - events: found, booked, not confirmed, dates running out and coming back, pauses, sign-ins;
+  - the daily request budget;
+  - when openings appear.
+- **Files it keeps** (all gitignored, local only):
+  - `bot.log`, with archives in `logs/`;
+  - `logs/requests.jsonl`;
+  - `.appointment.json`, `.request-budget.json`, `bot.pid`.
+
+  The logs contain your schedule and applicant IDs.
+
+The dashboard only listens on `127.0.0.1`, and requests from other sites are refused.
 
 ## Configuration
 
@@ -54,7 +90,8 @@ CONSULATE_WEEKDAYS=mon,wed             # optional, defaults to all
 ASC_WEEKDAYS=all                       # optional, defaults to all
 STOP_AFTER_BOOKING=true                # optional, defaults to false
 MAX_BOOKINGS=1                         # optional, defaults to no limit
-REFRESH_DELAY=3
+REFRESH_DELAY=60                       # optional, seconds or a range like 60-90
+DAILY_REQUEST_CAP=1500                 # optional
 ```
 
 See [.env.example](.env.example) for a commented template.
@@ -67,14 +104,15 @@ See [.env.example](.env.example) for a commented template.
 | `PASSWORD` | Your login password | Your credentials for ais.usvisa-info.com |
 | `COUNTRY_CODE` | Your country code | Found in URL: `https://ais.usvisa-info.com/en-{COUNTRY_CODE}/` <br>Examples: `br` (Brazil), `fr` (France), `de` (Germany) |
 | `SCHEDULE_ID` | Your appointment schedule ID | Found in URL when rescheduling: <br>`https://ais.usvisa-info.com/en-{COUNTRY_CODE}/niv/schedule/{SCHEDULE_ID}/continue_actions` |
-| `FACILITY_ID` | Your consulate facility ID | See [Finding Your Facility IDs](#finding-your-facility-ids) <br>Examples: Paris = `44`, Sao Paulo = `56` |
+| `FACILITY_ID` | Your consulate facility ID (one consulate) | See [Finding Your Facility IDs](#finding-your-facility-ids) <br>Examples: Paris = `44`, Sao Paulo = `56` |
 | `ASC_FACILITY_ID` | Your ASC (biometrics, "CASV" in Brazil) facility ID | Optional. **Required in countries with a separate ASC appointment** (e.g. Brazil, Mexico, Colombia): without it the site drops your existing ASC appointment. See [Finding Your Facility IDs](#finding-your-facility-ids) |
 | `MAX_DATE` | Latest acceptable interview date (YYYY-MM-DD) | Optional. See [Limited reschedule attempts](#limited-reschedule-attempts). The `--max` flag overrides it |
 | `CONSULATE_WEEKDAYS` | Weekdays you can attend the interview | Optional. Comma-separated `mon,tue,wed,thu,fri,sat,sun` (case-insensitive), or `all`. Defaults to `all`. Example: `mon,wed` |
 | `ASC_WEEKDAYS` | Weekdays you can attend the ASC appointment | Optional, same format as `CONSULATE_WEEKDAYS`. Defaults to `all` |
 | `STOP_AFTER_BOOKING` | Stop after the first confirmed booking | Optional, `true` or `false` (default). Same as `MAX_BOOKINGS=1`. See [Limited reschedule attempts](#limited-reschedule-attempts) |
 | `MAX_BOOKINGS` | Maximum confirmed bookings before the bot stops | Optional positive whole number; no limit by default. Counted across the bot's own restarts after errors and pauses. Restarting it by hand starts from zero |
-| `REFRESH_DELAY` | Seconds between checks | Optional, defaults to 3 seconds. Short delays make the site reset connections more often; 60 worked well, see [Empty Date Lists and Rate Limiting](#empty-date-lists-and-rate-limiting) |
+| `REFRESH_DELAY` | Seconds between checks | Optional, defaults to 60. A number (at least 30) or a range like `60-90` for a random wait. Short delays make the site reset connections more often; 60 worked well, see [Empty Date Lists and Rate Limiting](#empty-date-lists-and-rate-limiting) |
+| `DAILY_REQUEST_CAP` | Most requests in any 24 hours | Optional, defaults to 1500. When it's reached, the bot waits until requests from 24 hours earlier free up |
 
 ### Finding Your Facility IDs
 
@@ -130,17 +168,17 @@ npm start -- --help
 
 ### Saving the Log
 
-The bot only prints to the terminal. To keep the whole run (useful to see, for example, when the date list emptied or connections were reset), also write it to `bot.log`:
-
-```powershell
-# Windows PowerShell
-npm start -- -c 2023-06-15 | Tee-Object -FilePath bot.log -Append
-```
+Started from the dashboard, the bot already writes everything to `bot.log`. From the command line, append its output to `bot.log` yourself. It must stay UTF-8, because the dashboard reads it.
 
 ```bash
+# Windows (from PowerShell or cmd): cmd writes the file as UTF-8
+cmd /c "npm start -- -c 2023-06-15 >> bot.log 2>&1"
+
 # macOS / Linux
-npm start -- -c 2023-06-15 | tee -a bot.log
+npm start -- -c 2023-06-15 2>&1 | tee -a bot.log
 ```
+
+Don't use PowerShell's `>>` or `Tee-Object` for `bot.log`: Windows PowerShell 5.1 writes UTF-16, which the dashboard can't read.
 
 `bot.log` is gitignored because it contains your schedule and applicant IDs.
 

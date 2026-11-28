@@ -4,15 +4,23 @@ import { tmpdir } from 'node:os';
 import { Response } from 'node-fetch';
 import { Bot, nextMaxDate } from '../src/lib/bot.js';
 import { VisaHttpClient } from '../src/lib/client.js';
-import { parseWeekdays, parseBoolean, parsePositiveInt } from '../src/lib/config.js';
-import { botCommand } from '../src/commands/bot.js';
+import { parseWeekdays, parseBoolean, parsePositiveInt, parseRefreshDelay, getConfig } from '../src/lib/config.js';
+import { botCommand, shutdown } from '../src/commands/bot.js';
+import { ts, parseCities, toEvent, phaseOf, runStartIndex, startArgs } from '../src/ui/parse.js';
+import { BOOKED_RE, currentAppointment } from '../src/lib/appointment.js';
+import { writeFileSync, utimesSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 
 const config = { scheduleId: '1', facilityId: '56', ascFacilityId: '60', countryCode: 'br' };
 const APPLIED = 'Consular Appointment: 10 November, 2026, 08:30 São Paulo - SP local time';
 const UNCHANGED = 'Consular Appointment: 4 March, 2027, 07:30 São Paulo - SP local time';
 
+// Never touches the real .request-budget.json, so tests don't count against the real daily cap
+const fakeBudget = () => ({ cap: 1500, used: () => 0, take: async () => {}, record: () => {} });
+
 function makeBot({ dates = [], ascDates = ['2026-10-27'], appointment = APPLIED, attempts = [3, 2], overrides = {} } = {}) {
-  const bot = new Bot({ ...config, ...overrides });
+  Bot.lastHadDates = null;
+  const bot = new Bot({ ...config, ...overrides }, { budget: fakeBudget() });
   const booked = [];
   const left = [...attempts];
   bot.client = {
@@ -358,4 +366,178 @@ test('without STOP_AFTER_BOOKING or MAX_BOOKINGS the bot keeps going after a boo
   const { exits } = await runLoop(t, s);
   assert.equal(s.booked.length, 3);
   assert.deepEqual(exits, []);
+});
+
+// ---------- the dashboard reads the bot's log: prove the real lines are understood
+
+// Every console.log line, as it lands in bot.log ("[ISO] message")
+function captureLog(t) {
+  const lines = [];
+  t.mock.method(console, 'log', (...parts) => { lines.push(parts.join(' ')); });
+  return lines;
+}
+const msgs = lines => lines.map(ts).filter(Boolean);
+const events = lines => msgs(lines).map(p => toEvent(p.at, p.msg)).filter(Boolean);
+
+test('contract: a check shows up as a "Sao Paulo" row with its earliest date and count', async (t) => {
+  const lines = captureLog(t);
+  const { bot } = makeBot({ dates: ['2027-04-08', '2027-04-06'] });
+  await bot.checkAvailableDates({}, '2027-03-04', undefined, '2026-12-31');
+  const all = msgs(lines);
+  const summary = all.find(p => p.msg.startsWith('earliest per city:'));
+  assert.deepEqual(parseCities(summary.msg), [{ name: 'Sao Paulo', id: '56', date: '2027-04-06', count: 2 }]);
+  // the line right after the summary starts with "no good dates", so the next one can be "sleeping"
+  assert.match(all[all.indexOf(summary) + 1].msg, /^no good dates/);
+  // dates later than the current one are only counted, never one line each
+  assert.equal(lines.filter(l => l.includes('2027-04-08')).length, 0);
+});
+
+test('contract: an earlier date turned down by a rule becomes an "early" event', async (t) => {
+  const lines = captureLog(t);
+  const { bot } = makeBot({ dates: ['2026-12-17'] });
+  await bot.checkAvailableDates({}, '2027-03-04', undefined, '2026-11-30');
+  const early = events(lines).filter(e => e.kind === 'early');
+  assert.equal(early.length, 1);
+  assert.match(early[0].text, /^Sao Paulo had 2026-12-17 — 77 days earlier/);
+});
+
+test('contract: dates running out and coming back are events, an empty list is a "—×0" row', async (t) => {
+  const lines = captureLog(t);
+  const { bot } = makeBot();
+  let next = ['2027-04-06'];
+  bot.client.checkAvailableDate = async () => next;
+  await bot.checkAvailableDates({}, '2027-03-04');
+  next = [];
+  await bot.checkAvailableDates({}, '2027-03-04');
+  next = ['2027-04-06'];
+  await bot.checkAvailableDates({}, '2027-03-04');
+  const texts = events(lines).map(e => `${e.kind}: ${e.text}`);
+  assert.ok(texts.some(x => x.startsWith('info: Sao Paulo: no dates offered right now')), texts.join('\n'));
+  assert.ok(texts.includes('good: Sao Paulo returning dates again'), texts.join('\n'));
+  const empty = msgs(lines).find(p => p.msg.includes('=—×0'));
+  assert.deepEqual(parseCities(empty.msg), [{ name: 'Sao Paulo', id: '56', date: null, count: 0 }]);
+});
+
+test('contract: a confirmed booking is "Found" then "Booked", and becomes the current appointment', async (t) => {
+  const lines = captureLog(t);
+  const { bot } = makeBot();
+  assert.equal(await bot.bookAppointment({}, '2026-11-10', '2026-11-30'), true);
+  const ev = events(lines);
+  assert.ok(ev.some(e => e.icon === 'found' && e.text === 'Found 2026-11-10 in Sao Paulo'), JSON.stringify(ev));
+  const booked = ev.find(e => e.icon === 'booked');
+  assert.equal(booked.text, 'Booked 2026-11-10 at 08:30 — Sao Paulo + ASC 2026-10-27 08:30 Sao Paulo ASC Unidade Vila Mariana');
+  const line = lines.find(l => l.includes('booked time at'));
+  assert.deepEqual(line.match(BOOKED_RE).slice(2).map(s => s.trim()), ['2026-11-10', '08:30', 'Sao Paulo']);
+});
+
+test('contract: a booking not applied is a red "failed" event, and the bot keeps looking', async (t) => {
+  const lines = captureLog(t);
+  const { bot } = makeBot({ appointment: UNCHANGED, attempts: [3, 3] });
+  assert.equal(await bot.bookAppointment({}, '2026-11-10', '2026-11-30'), false);
+  assert.ok(events(lines).some(e => e.kind === 'bad' && /^Booking 2026-11-10 08:30 in Sao Paulo failed/.test(e.text)));
+});
+
+test('contract: a booking NOT confirmed is a red event and the bot stops', async (t) => {
+  const lines = captureLog(t);
+  stubExit(t);
+  const { bot } = makeBot({ appointment: UNCHANGED, attempts: [3, 2] });
+  await assert.rejects(bot.bookAppointment({}, '2026-11-10', '2026-11-30'), /exit 1/);
+  const ev = events(lines);
+  assert.ok(ev.some(e => e.kind === 'bad' && /NOT confirmed — your account page shows/.test(e.text)), JSON.stringify(ev));
+  assert.ok(ev.some(e => e.text === 'Bot stopped'));
+});
+
+test('contract: a dry run is a "would have booked" event', async (t) => {
+  const lines = captureLog(t);
+  const { bot } = makeBot();
+  bot.dryRun = true;
+  assert.equal(await bot.bookAppointment({}, '2026-11-10', '2026-11-30'), true);
+  assert.ok(events(lines).some(e => e.kind === 'warn' && e.text === 'Dry run: would have booked 2026-11-10 08:30'));
+});
+
+test('contract: waits, re-logins and pauses drive the dashboard phase; a pause is never "stopped after failures"', async (t) => {
+  const lines = captureLog(t);
+  let logins = 0, checks = 0;
+  await runLoop(t, {
+    initialize: async (stop) => {
+      logins++;
+      if (logins <= 3) throw new Error('Your session expired, please sign in again to continue.');
+      if (logins === 5) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      return logins === 6 ? stop() : {};
+    },
+    checkAvailableDates: async () => {
+      if (++checks === 1) return [];
+      throw new Error('Unexpected token');
+    },
+  });
+  const phases = msgs(lines).map(p => phaseOf(p).phase);
+  assert.ok(phases.includes('waiting'));   // "sleeping 60.0s"
+  assert.ok(phases.includes('relogin'));   // "Re-login in 1m"
+  assert.ok(phases.includes('paused'));    // "Backing off 60m"
+  const texts = events(lines).map(e => e.text);
+  assert.ok(texts.includes('Session expired — signing in again in 1 min'), texts.join('\n'));
+  assert.ok(texts.includes('Site dropped the connection — pausing 1h'), texts.join('\n'));
+  assert.ok(!texts.some(x => /Stopped after repeated failures/.test(x)), texts.join('\n'));
+  // every restart after a pause or a re-login still counts as the same run
+  const raw = lines.filter(l => ts(l));
+  assert.equal(runStartIndex(raw), raw.findIndex(l => l.includes('Initializing with current date')));
+});
+
+test('REFRESH_DELAY: a number or a range; anything else stops before login', (t) => {
+  assert.deepEqual(parseRefreshDelay('60'), { min: 60, max: 60 });
+  assert.deepEqual(parseRefreshDelay('60-120'), { min: 60, max: 120 });
+  assert.deepEqual(parseRefreshDelay(''), { min: 60, max: 60 });
+  stubExit(t);
+  for (const bad of ['20', '120-60', 'abc', '60-']) assert.throws(() => parseRefreshDelay(bad), /exit 1/, bad);
+});
+
+test('FACILITY_ID must be a single consulate', (t) => {
+  const saved = process.env.FACILITY_ID;
+  t.after(() => { process.env.FACILITY_ID = saved; });
+  for (const [k, v] of Object.entries({ EMAIL: 'e', PASSWORD: 'p', SCHEDULE_ID: '1', COUNTRY_CODE: 'br' })) process.env[k] ??= v;
+  process.env.FACILITY_ID = '56,54';
+  stubExit(t);
+  assert.throws(() => getConfig(), /exit 1/);
+});
+
+test('Start: refused without an appointment or when the window reaches it; otherwise -c, --max and -m', () => {
+  assert.match(startArgs({ from: '2026-12-01', to: '2027-01-31' }, null).error, /current appointment first/);
+  assert.match(startArgs({ from: '2026-12-01', to: '2027-03-04' }, { date: '2027-03-04' }).error, /must be before your current appointment/);
+  assert.match(startArgs({ from: '2027-02-01', to: '2027-01-31' }, { date: '2027-03-04' }).error, /"From" must be on or before "To"/);
+  assert.deepEqual(startArgs({ from: '2026-12-01', to: '2027-01-31' }, { date: '2027-03-04' }).args,
+    ['src/index.js', '-c', '2027-02-01', '--max', '2027-01-31', '-m', '2026-12-01']);
+  assert.deepEqual(startArgs({ to: '2027-01-31', dryRun: true }, { date: '2027-03-04' }).args,
+    ['src/index.js', '-c', '2027-02-01', '--max', '2027-01-31', '--dry-run']);
+});
+
+test('Stop: waits for a booking in progress, then signs out and stops', async (t) => {
+  const lines = captureLog(t);
+  const exits = [];
+  t.mock.method(process, 'exit', (code) => { exits.push(code); });
+  const order = [];
+  const bot = {
+    booking: true,
+    client: { logout: async () => { order.push(bot.booking ? 'logout during booking' : 'logout'); return { confirmed: true, detail: 'account page now redirects to sign-in' }; } },
+  };
+  setImmediate(() => { order.push('booking done'); bot.booking = false; });
+  await shutdown(bot, { Cookie: 'x' });
+  assert.deepEqual(order, ['booking done', 'logout']);
+  assert.deepEqual(exits, [0]);
+  assert.deepEqual(events(lines).map(e => e.text), [
+    'Stop requested — signing out of the visa site',
+    'Signed out of the visa site · verified',
+    'Bot stopped',
+  ]);
+});
+
+test('Current appointment: the newer of the manual entry and the bot\'s latest booking', (t) => {
+  const file = join(tmpdir(), `appt-${process.pid}.json`);
+  t.after(() => rmSync(file, { force: true }));
+  writeFileSync(file, JSON.stringify({ date: '2027-03-04', time: '07:30', city: 'Sao Paulo' }));
+  const typed = new Date('2026-11-01T12:00:00Z');
+  utimesSync(file, typed, typed);
+  const booked = at => [`[${at}] booked time at 2026-12-10 09:30 Sao Paulo(56) + ASC 2026-12-05 08:00 Sao Paulo ASC Unidade Vila Mariana(60)`];
+  assert.deepEqual(currentAppointment({ file, lines: booked('2026-11-02T10:00:00.000Z') }), { date: '2026-12-10', time: '09:30', city: 'Sao Paulo', source: 'bot' });
+  assert.deepEqual(currentAppointment({ file, lines: booked('2026-10-30T10:00:00.000Z') }), { date: '2027-03-04', time: '07:30', city: 'Sao Paulo', source: 'manual' });
+  assert.equal(currentAppointment({ file: join(tmpdir(), 'missing.json'), lines: [] }), null);
 });
